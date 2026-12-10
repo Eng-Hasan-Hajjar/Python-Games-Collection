@@ -19,7 +19,7 @@ class MemoryApp:
         self.canvas=tk.Canvas(self.root,bg=BG,highlightthickness=0, takefocus=1)
         self.canvas.pack(fill='both',expand=True)
         self.records=records or Records()
-        self.level='Medium'; self.sound=False; self.scale=1; self.ox=self.oy=0
+        self.level='Medium'; self.players=1; self.sound=False; self.scale=1; self.ox=self.oy=0
         self.hover=None; self.targets=[]; self.pending=None; self.frame_job=None
         self.game=None; self.session=0; self.focus=None
         self.canvas.bind('<Configure>',self.resize)
@@ -38,11 +38,19 @@ class MemoryApp:
             self.root.after_cancel(self.pending); self.pending=None
         self.session+=1
         self.level=level or self.level
-        self.game=Game(self.level)
+        self.game=Game(self.level, players=self.players)
         self.elapsed=0.0; self.started=None; self.paused=False; self.complete=False; self.show_result=False; self.new_record=False
-        self.status='Choose any two cards to find a pair.'
+        self.status=self.turn_text('Choose any two cards to find a pair.')
         self.focus=None; self.hover=None
         self.draw()
+
+    def set_players(self, n):
+        # Switching mode always starts a fresh round.
+        if n!=self.players:
+            self.players=n; self.new_game()
+    def turn_text(self, message):
+        # In two-player mode, prefix messages with whose turn it is.
+        return f'Player {self.game.current+1}: {message}' if self.players==2 else message
 
     def seconds(self):
         return int(self.elapsed+(time.monotonic()-self.started if self.started is not None else 0))
@@ -68,22 +76,26 @@ class MemoryApp:
         move=self.game.flip(i)
         if move.kind=='ignored': return
         if self.started is None: self.started=time.monotonic()
-        if move.kind=='first': self.status='Find its matching symbol.'
+        if move.kind=='first': self.status=self.turn_text('Find its matching symbol.')
         elif move.kind=='miss':
-            self.status='Not quite. Keep exploring!'
+            self.status=self.turn_text('Not quite. Keep exploring!')
             token=self.session
             self.pending=self.root.after(850,lambda:self.hide_miss(token))
         else:
-            self.beep(); self.status='Great match! Keep the streak going.'
+            self.beep(); self.status=self.turn_text('Great match! Play again.' if self.players==2 else 'Great match! Keep the streak going.')
             if move.kind=='win':
                 self.stop_clock(); self.complete=True; self.show_result=True
-                self.new_record=self.records.submit(self.level,self.game.score,self.game.moves,self.seconds())
+                # Personal best is a single-player record only.
+                if self.players==1:
+                    self.new_record=self.records.submit(self.level,self.game.score,self.game.moves,self.seconds())
                 self.status='All pairs matched! Excellent work.'
         self.draw()
     def hide_miss(self, token):
         self.pending=None
         if token==self.session:
-            self.game.conceal(); self.status='Try another pair.'; self.draw()
+            self.game.conceal()
+            self.status=f'Player {self.game.current+1}, your turn!' if self.players==2 else 'Try another pair.'
+            self.draw()
     def tick(self):
         if self.started is not None:
             self.draw()
@@ -181,6 +193,8 @@ class MemoryApp:
         # Header
         self.round(34,24,48,48,13,'#153e43'); self.icon('diamond',58,48,14,ACCENT)
         self.text(96,36,'MEMORY MATCH',23,TEXT,True); self.text(97,60,'FOCUS  /  PLAY  /  IMPROVE',10,MUTED,True)
+        self.button('players-1',617,30,85,36,'1 Player',lambda:self.set_players(1),selected=self.players==1)
+        self.button('players-2',712,30,85,36,'2 Players',lambda:self.set_players(2),selected=self.players==2)
         self.button('sound',807,30,125,36,'Sound: '+('ON' if self.sound else 'OFF'),self.toggle_sound)
         self.button('pause',942,30,144,36,'Resume  [P]' if self.paused else 'Pause  [P]',self.toggle_pause)
         self.line([34,90,1086,90],BORDER)
@@ -194,8 +208,15 @@ class MemoryApp:
         self.text(54,371,f'{g.pairs} / {g.total_pairs} pairs',18,TEXT,True)
         self.round(54,393,215,9,4,'#24324b')
         if g.pairs: self.round(54,393,215*g.pairs/g.total_pairs,9,4,ACCENT)
-        self.text(54,425,'Accuracy',12,MUTED); self.text(269,425,f'{g.accuracy}%',14,ACCENT,True,'e')
-        self.text(54,453,'Current streak',12,MUTED); self.text(269,453,str(g.streak),14,TEXT,True,'e')
+        if self.players==2:
+            # One row per player; the active player is highlighted.
+            for p in range(2):
+                active=g.current==p and not self.complete
+                self.text(54,425+28*p,('▶ ' if active else '   ')+f'Player {p+1}',12,ACCENT if active else MUTED,active)
+                self.text(269,425+28*p,f'{g.player_pairs[p]} pairs',14,ACCENT if active else TEXT,True,'e')
+        else:
+            self.text(54,425,'Accuracy',12,MUTED); self.text(269,425,f'{g.accuracy}%',14,ACCENT,True,'e')
+            self.text(54,453,'Current streak',12,MUTED); self.text(269,453,str(g.streak),14,TEXT,True,'e')
         self.line([54,477,269,477],BORDER)
         self.text(54,501,'PERSONAL BEST',11,MUTED,True)
         best=self.records.best(self.level)
@@ -206,7 +227,8 @@ class MemoryApp:
         self.text(54,681,'Arrows + Enter to flip',11,MUTED)
         self.text(54,698,'P pause  /  M sound',11,MUTED)
         # Stats
-        for i,(name,value,color) in enumerate([('SCORE',f'{g.score:,}',ACCENT),('MOVES',str(g.moves),TEXT),('TIME',f'{self.seconds()//60:02}:{self.seconds()%60:02}',BLUE)]):
+        score=('SCORE  P1 : P2',f'{g.player_scores[0]:,} : {g.player_scores[1]:,}',ACCENT) if self.players==2 else ('SCORE',f'{g.score:,}',ACCENT)
+        for i,(name,value,color) in enumerate([score,('MOVES',str(g.moves),TEXT),('TIME',f'{self.seconds()//60:02}:{self.seconds()%60:02}',BLUE)]):
             x=309+i*263
             self.round(x,110,251,82,15,PANEL,BORDER); self.text(x+17,132,name,11,MUTED,True); self.text(x+17,162,value,27,color,True)
         self.round(309,207,777,511,18,PANEL,BORDER)
@@ -240,9 +262,14 @@ class MemoryApp:
             self.round(460,282,476,310,22,'#0c1425','#526784',2)
             self.oval(668,303,60,60,'#193d40'); self.icon('star' if self.complete else 'diamond',698,333,20,ACCENT)
             self.text(698,389,'Round complete!' if self.complete else 'Game paused',28,TEXT,True,'center')
-            message=('New personal best!' if self.new_record else 'All pairs discovered.') if self.complete else 'Your cards are hidden. Resume when ready.'
-            self.text(698,422,message,13,ACCENT if self.new_record else MUTED,False,'center')
-            if self.complete: self.text(698,458,f'{g.score:,} points  /  {g.moves} moves  /  {self.seconds()} sec',14,TEXT,True,'center')
+            if self.complete and self.players==2:
+                message='It\'s a tie!' if g.winner is None else f'Player {g.winner+1} wins!'
+            else:
+                message=('New personal best!' if self.new_record else 'All pairs discovered.') if self.complete else 'Your cards are hidden. Resume when ready.'
+            self.text(698,422,message,13,ACCENT if self.new_record or (self.complete and self.players==2) else MUTED,False,'center')
+            if self.complete and self.players==2:
+                self.text(698,458,f'Player 1: {g.player_pairs[0]} pairs  /  Player 2: {g.player_pairs[1]} pairs',14,TEXT,True,'center')
+            elif self.complete: self.text(698,458,f'{g.score:,} points  /  {g.moves} moves  /  {self.seconds()} sec',14,TEXT,True,'center')
             self.button('modal-main',540,494,316,45,'Play again' if self.complete else 'Resume game',self.new_game if self.complete else self.toggle_pause,primary=True)
             self.button('modal-secondary',540,548,316,30,'New round' if self.paused else 'Back to board',self.new_game if self.paused else self.dismiss_complete)
     def dismiss_complete(self):
