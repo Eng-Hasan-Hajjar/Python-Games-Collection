@@ -2,7 +2,7 @@
 import math
 import time
 import tkinter as tk
-from .engine import Game, DIFFICULTIES, SYMBOLS
+from .engine import Game, DIFFICULTIES, SYMBOLS, HINT_COST
 from .storage import Records
 
 BG='#0b1020'; PANEL='#111a2e'; BORDER='#25334d'; TEXT='#edf3ff'; MUTED='#8e9db8'; ACCENT='#72f1cf'; BLUE='#7da6ff'; PURPLE='#b5a0ff'
@@ -21,7 +21,7 @@ class MemoryApp:
         self.records=records or Records()
         self.level='Medium'; self.players=1; self.sound=False; self.scale=1; self.ox=self.oy=0
         self.hover=None; self.targets=[]; self.pending=None; self.frame_job=None
-        self.game=None; self.session=0; self.focus=None
+        self.game=None; self.session=0; self.focus=None; self.hinted=set()
         self.canvas.bind('<Configure>',self.resize)
         self.canvas.bind('<Motion>',self.motion)
         self.canvas.bind('<Leave>',self.leave)
@@ -41,7 +41,7 @@ class MemoryApp:
         self.game=Game(self.level, players=self.players)
         self.elapsed=0.0; self.started=None; self.paused=False; self.complete=False; self.show_result=False; self.new_record=False
         self.status=self.turn_text('Choose any two cards to find a pair.')
-        self.focus=None; self.hover=None
+        self.focus=None; self.hover=None; self.hinted=set()
         self.draw()
 
     def set_players(self, n):
@@ -90,6 +90,21 @@ class MemoryApp:
                     self.new_record=self.records.submit(self.level,self.game.score,self.game.moves,self.seconds())
                 self.status='All pairs matched! Excellent work.'
         self.draw()
+    def use_hint(self):
+        if self.paused or self.complete: return
+        pair=self.game.hint()
+        if pair is None:
+            self.status=self.turn_text('No hints left.' if self.game.hints_left<=0 else 'Wait for the cards to hide first.')
+            self.draw(); return
+        if self.started is None: self.started=time.monotonic()
+        # Reveal the pair briefly, then hide it again.
+        self.hinted=set(pair); token=self.session
+        self.status=self.turn_text(f'Hint used (-{HINT_COST} pts). {self.game.hints_left} left.')
+        self.root.after(1000,lambda:self.hide_hint(token))
+        self.draw()
+    def hide_hint(self, token):
+        if token==self.session:
+            self.hinted=set(); self.draw()
     def hide_miss(self, token):
         self.pending=None
         if token==self.session:
@@ -126,6 +141,7 @@ class MemoryApp:
         if k=='r': self.new_game(); return
         if k=='escape' or k=='p': self.toggle_pause(); return
         if k=='m': self.toggle_sound(); return
+        if k=='h': self.use_hint(); return
         if self.paused or self.complete: return
         n=len(self.game.cards)
         if k in ('left','right','up','down'):
@@ -193,6 +209,7 @@ class MemoryApp:
         # Header
         self.round(34,24,48,48,13,'#153e43'); self.icon('diamond',58,48,14,ACCENT)
         self.text(96,36,'MEMORY MATCH',23,TEXT,True); self.text(97,60,'FOCUS  /  PLAY  /  IMPROVE',10,MUTED,True)
+        self.button('hint',522,30,85,36,f'Hint ({g.hints_left})',self.use_hint)
         self.button('players-1',617,30,85,36,'1 Player',lambda:self.set_players(1),selected=self.players==1)
         self.button('players-2',712,30,85,36,'2 Players',lambda:self.set_players(2),selected=self.players==2)
         self.button('sound',807,30,125,36,'Sound: '+('ON' if self.sound else 'OFF'),self.toggle_sound)
@@ -225,7 +242,7 @@ class MemoryApp:
         self.button('new',54,585,215,47,'New game  [R]',self.new_game,primary=True)
         self.text(54,659,'KEYBOARD',10,MUTED,True)
         self.text(54,681,'Arrows + Enter to flip',11,MUTED)
-        self.text(54,698,'P pause  /  M sound',11,MUTED)
+        self.text(54,698,'P pause  /  M sound  /  H hint',11,MUTED)
         # Stats
         score=('SCORE  P1 : P2',f'{g.player_scores[0]:,} : {g.player_scores[1]:,}',ACCENT) if self.players==2 else ('SCORE',f'{g.score:,}',ACCENT)
         for i,(name,value,color) in enumerate([score,('MOVES',str(g.moves),TEXT),('TIME',f'{self.seconds()//60:02}:{self.seconds()%60:02}',BLUE)]):
@@ -239,11 +256,12 @@ class MemoryApp:
         x0=309+(777-(cw*g.cols+gap*(g.cols-1)))/2; y0=251+(421-(ch*g.rows+gap*(g.rows-1)))/2
         for i,name in enumerate(g.cards):
             x=x0+(i%g.cols)*(cw+gap); y=y0+(i//g.cols)*(ch+gap)
-            matched=i in g.matched; face=matched or i in g.open
+            matched=i in g.matched; face=matched or i in g.open or i in self.hinted
+            hinted=i in self.hinted and not matched
             if self.paused: face=False
             hover=self.hover==i and not g.locked and not matched and not self.paused
             col='#174137' if matched and not self.paused else '#293958' if face else '#22344e' if hover else '#1a2942'
-            edge=ACCENT if matched and not self.paused else BLUE if face or hover or (self.focus==i and not self.paused) else '#324663'
+            edge=PURPLE if hinted and not self.paused else ACCENT if matched and not self.paused else BLUE if face or hover or (self.focus==i and not self.paused) else '#324663'
             self.round(x,y,cw,ch,12,col,edge,2 if face or hover or self.focus==i else 1)
             if face:
                 color=COLORS[SYMBOLS.index(name)]
