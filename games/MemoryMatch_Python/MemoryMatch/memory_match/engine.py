@@ -4,6 +4,8 @@ import random
 
 SYMBOLS = ('diamond','star','moon','bolt','heart','leaf','sun','ring','flower','kite','crown','planet')
 DIFFICULTIES = {'Easy': (4, 3), 'Medium': (4, 4), 'Hard': (6, 4)}
+HINT_COST = 50   # points deducted per hint
+MAX_HINTS = 3    # hints allowed per round
 
 @dataclass(frozen=True)
 class Move:
@@ -31,6 +33,7 @@ class Game:
         self.current = 0
         self.player_pairs = [0] * players
         self.player_scores = [0] * players
+        self.hints_used = 0
 
     @property
     def pairs(self): return len(self.matched) // 2
@@ -73,6 +76,28 @@ class Game:
         self.player_scores[self.current] = max(0, self.player_scores[self.current] - 10)
         self.locked = True
         return Move('miss', a, b)
+
+    @property
+    def hints_left(self): return MAX_HINTS - self.hints_used
+
+    def hint(self):
+        """Return the indices of one unmatched pair, or None if no hint is allowed.
+
+        If a card is already open, the hint points to its partner.
+        Each hint costs HINT_COST points (never below zero) and breaks the streak.
+        """
+        if self.locked or self.won or self.hints_left <= 0:
+            return None
+        if self.open:
+            a = self.open[0]
+        else:
+            a = next(i for i in range(len(self.cards)) if i not in self.matched)
+        b = next(i for i, s in enumerate(self.cards) if i != a and s == self.cards[a])
+        self.hints_used += 1
+        self.streak = 0
+        self.score = max(0, self.score - HINT_COST)
+        self.player_scores[self.current] = max(0, self.player_scores[self.current] - HINT_COST)
+        return a, b
 
     def conceal(self):
         if self.locked:
